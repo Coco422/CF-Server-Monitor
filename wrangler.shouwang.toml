@@ -24,8 +24,7 @@ binding = "ASSETS"
 [[d1_databases]]
 binding = "DB"
 database_name = "shouwang-preview-db"
-# 执行 `npx wrangler d1 create shouwang-preview-db` 后填入预览库 UUID（切勿填线上库 UUID）
-database_id = "REPLACE_WITH_PREVIEW_D1_ID"
+database_id = "b00614b5-56af-465f-b5f3-28c307fde6b6"
 
 [[durable_objects.bindings]]
 name = "METRICS_BROADCASTER"
