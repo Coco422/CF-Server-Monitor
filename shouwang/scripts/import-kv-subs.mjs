@@ -228,7 +228,7 @@ function main() {
       process.exit(2);
     }
     const wranglerArgs = ['wrangler', 'd1', 'execute', args.db, '--file', resolve(args.outSql)];
-    if (args.remote) wranglerArgs.push('--remote');
+    if (args.remote) wranglerArgs.push('--remote', '--yes');
     else wranglerArgs.push('--local');
     if (args.config) wranglerArgs.push('-c', args.config);
 
