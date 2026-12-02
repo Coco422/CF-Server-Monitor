@@ -20,6 +20,11 @@ const routes = [
     path: '/server/:id',
     name: 'Server',
     component: () => import('../views/ServerDetail.vue')
+  },
+  {
+    path: '/subs',
+    name: 'Subscriptions',
+    component: () => import('../views/shouwang/Subscriptions.vue')
   }
 ]
 

@@ -22,6 +22,7 @@ import {
   DASHBOARD_LATENCY_WINDOW_HOURS,
   DASHBOARD_LATENCY_WINDOW_POINTS
 } from './utils/config.js';
+import { handleShouwangAPI, runShouwangHourlyCron } from './shouwang/index.js';
 // Durable Objects: 实时指标广播
 // 显式 import + extends，确保 wrangler 静态分析器能在入口文件直接识别此 DO 类
 import { MetricsBroadcaster as _MetricsBroadcaster }
@@ -236,6 +237,7 @@ export default {
     // 带 token 或 verified header 时则走完整验证流程，以便复用 verified 字段返回验证结果
     const isTurnstileBypassed = (reqPath) => {
       if (bypassTurnstilePaths.includes(reqPath)) return true;
+      if (reqPath.startsWith('/api/shouwang/')) return true;
       if (reqPath === '/api/config' && !request.headers.get('X-Turnstile-Token') && !request.headers.get('X-Turnstile-Verified')) return true;
       return false;
     };
@@ -459,6 +461,11 @@ export default {
       }
     }
 
+    if (path.startsWith('/api/shouwang/')) {
+      const response = await handleShouwangAPI(request, env, ensureSiteSettings);
+      return applyCors(response, request, corsAllowedOrigins);
+    }
+
     const fullSettings = await loadSettings(env.DB);
     const frontendResponse = await serveFrontend(request, env, fullSettings);
     return applyCors(frontendResponse, request, corsAllowedOrigins);
@@ -496,6 +503,7 @@ export default {
       }
       debug('[Cron] 检查是否到达服务器到期检测时间');
       await checkExpiringServers(env.DB, { scheduled: true, now: now.getTime() });
+      await runShouwangHourlyCron(env, { now: now.getTime() });
     }else if(env.DEBUG == 1){
       if (cron === '0 0 * * 0') {
         debug('[Cron DEBUG] 开始执行每周数据清理任务（表轮换）');

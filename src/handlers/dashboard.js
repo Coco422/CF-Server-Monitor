@@ -15,6 +15,7 @@ import {
   DASHBOARD_LATENCY_WINDOW_POINTS,
   DASHBOARD_LATEST_REPORT_ID_CHUNK_SIZE
 } from '../utils/config.js';
+import { redactServerBillingFields, redactServersPayload } from '../shouwang/redact.js';
 
 const PROBE_FIELDS = ['ct', 'cu', 'cm', 'bd', 'node_1', 'node_2', 'node_3', 'node_4'];
 
@@ -206,7 +207,7 @@ export async function handleServerAPI(request, env, sys) {
     long_history_points: Number(normalizeLongHistoryPoints(sys.long_history_points))
   };
   
-  return createSuccessResponse(omitNullLossProbeFields(withoutPrivateServerFields(server)));
+  return createSuccessResponse(redactServerBillingFields(omitNullLossProbeFields(withoutPrivateServerFields(server)), canViewPrivate));
 }
 
 export async function handleServersAPI(request, env, sys) {
@@ -298,5 +299,5 @@ export async function handleServersAPI(request, env, sys) {
     }
   };
 
-  return createSuccessResponse(data);
+  return createSuccessResponse(redactServersPayload(data, canViewPrivate));
 }

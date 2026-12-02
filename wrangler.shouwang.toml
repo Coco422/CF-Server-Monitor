@@ -1,0 +1,42 @@
+# 守望（Shouwang）独立 Wrangler 配置（默认配置为预览环境，绝不触碰线上资源）
+# 使用方式：npx wrangler deploy -c wrangler.shouwang.toml
+#
+# 安全约定：
+# 1. 预览环境必须保持 crons = []（避免占满免费档 5 个 Cron 额度，也避免预览发真实通知）。
+# 2. 不修改上游 wrangler.toml，以降低合并上游时的冲突风险。
+# 3. 正式切换阶段（仅在 Ray 明确同意后）才按 shouwang/DEPLOY.md 切换 name / database_id / routes / crons。
+
+name = "shouwang-preview"
+main = "src/index.js"
+compatibility_date = "2024-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+keep_vars = true
+
+# 预览环境禁用定时任务
+[triggers]
+crons = []
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "shouwang-preview-db"
+# 执行 `npx wrangler d1 create shouwang-preview-db` 后填入预览库 UUID（切勿填线上库 UUID）
+database_id = "REPLACE_WITH_PREVIEW_D1_ID"
+
+[[durable_objects.bindings]]
+name = "METRICS_BROADCASTER"
+class_name = "MetricsBroadcaster"
+
+# 全新预览 Worker 保持与上游一致的 v1 SQLite DO 迁移标签；
+# 正式原地升级 cf-server-monitor 时也必须维持此 v1 标签不变。
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MetricsBroadcaster"]
+
+[dev]
+port = 8787
+local_protocol = "https"
