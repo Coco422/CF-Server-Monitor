@@ -50,13 +50,51 @@ export function buildReminderEmailContent(entries, { dateStr, timezone = DEFAULT
 }
 
 /**
+ * 订阅提醒 SMTP 通道解析（方案 B）：
+ * 1. 优先使用守望独立配置 sw_settings.smtp_url（与上游飞书/其他监控通道彻底解耦）
+ * 2. 未配置独立 SMTP 时，回落复用上游 site_options.tg_bot_token（若为 smtp://）
+ */
+export function resolveSubscriptionSmtpTarget(swSettings, siteSettings) {
+  const dedicated = String(swSettings?.smtp_url || '').trim();
+  if (isSmtpNotificationTarget(dedicated)) {
+    return { token: dedicated, source: 'dedicated' };
+  }
+  const upstream = String(siteSettings?.tg_bot_token || '').trim();
+  if (isSmtpNotificationTarget(upstream)) {
+    return { token: upstream, source: 'upstream' };
+  }
+  return { token: '', source: 'none' };
+}
+
+/**
+ * 提取脱敏后的 SMTP 摘要（绝不含密码/API Key），供前端展示当前生效通道。
+ */
+export function describeSmtpTarget(rawToken) {
+  if (!isSmtpNotificationTarget(rawToken)) return null;
+  try {
+    const url = new URL(String(rawToken).trim());
+    const secure = (url.searchParams.get('secure') || 'auto').toLowerCase();
+    const port = url.port ? Number(url.port) : (secure === 'tls' ? 465 : 587);
+    return {
+      host: url.hostname || '',
+      port,
+      secure,
+      from: url.searchParams.get('from') || '',
+      to: url.searchParams.get('to') || ''
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
  * 构造临时 SMTP 覆盖配置（仅用于测试发信指定收件人，不持久化到 D1）。
  */
 export function overrideSmtpRecipient(rawToken, toAddress) {
   const cleanedTo = String(toAddress || '').replace(/[\r\n]/g, '').trim();
   if (!cleanedTo) return rawToken;
   if (!isSmtpNotificationTarget(rawToken)) {
-    throw new Error('上游通知渠道未配置为 SMTP 邮件');
+    throw new Error('订阅提醒尚未配置 SMTP 邮件渠道');
   }
   const url = new URL(String(rawToken).trim());
   url.searchParams.set('to', cleanedTo);
@@ -118,13 +156,17 @@ export async function dryRunSubscriptionReminders(env, options = {}) {
     ? buildReminderEmailContent(previewItems, { dateStr: targetDate, timezone: swSettings.reminder_timezone })
     : { event: '', subject: '', message: '', text: '' };
 
+  const smtpTarget = resolveSubscriptionSmtpTarget(swSettings, siteSettings);
+
   return {
     date: targetDate,
     timezone: swSettings.reminder_timezone,
     reminder_enabled: swSettings.reminder_enabled === 'true',
     reminder_hour: Number(swSettings.reminder_hour),
     current_hour: nowParts.hour,
-    smtp_configured: isSmtpNotificationTarget(siteSettings?.tg_bot_token),
+    smtp_configured: smtpTarget.source !== 'none',
+    smtp_source: smtpTarget.source,
+    smtp_summary: describeSmtpTarget(smtpTarget.token),
     total_enabled_subscriptions: subs.length,
     matched_count: candidates.length,
     pending_count: pending.length,
@@ -188,7 +230,8 @@ export async function runShouwangHourlyCron(env, options = {}) {
     }
 
     const siteSettings = options.siteSettings ?? await loadSiteSettings(db);
-    const smtpReady = isSmtpNotificationTarget(siteSettings?.tg_bot_token);
+    const smtpTarget = resolveSubscriptionSmtpTarget(swSettings, siteSettings);
+    const smtpReady = smtpTarget.source !== 'none';
     if (!smtpReady && !siteSettings?.tg_bot_token) {
       return { skipped: false, sent: 0, autoRenewed: autoRenewedCount, reason: 'no_notification_target' };
     }
@@ -199,10 +242,11 @@ export async function runShouwangHourlyCron(env, options = {}) {
       timezone: swSettings.reminder_timezone
     });
 
-    // 订阅提醒优先走上游 SMTP 邮件渠道（关闭 webhook 分流干扰）
+    // 方案 B：优先使用守望独立 SMTP，其次复用上游 SMTP；均不修改上游 site_options（保留飞书等监控渠道）
     const mailSettings = smtpReady
       ? {
           ...siteSettings,
+          tg_bot_token: smtpTarget.token,
           notification_webhook_enabled: 'false',
           notification_timezone: swSettings.reminder_timezone
         }
@@ -244,11 +288,12 @@ export async function sendSubscriptionTestEmail(env, options = {}) {
   const db = env.DB;
   const swSettings = await getShouwangSettings(db);
   const siteSettings = options.siteSettings ?? await loadSiteSettings(db);
-  if (!isSmtpNotificationTarget(siteSettings?.tg_bot_token)) {
-    return { ok: false, error: '上游尚未配置 SMTP 邮件渠道，请先在后台「通知设置」配置 SMTP' };
+  const smtpTarget = resolveSubscriptionSmtpTarget(swSettings, siteSettings);
+  if (smtpTarget.source === 'none') {
+    return { ok: false, error: '尚未配置订阅提醒 SMTP 邮件渠道（独立 SMTP 与后台 SMTP 均为空）' };
   }
 
-  let token = siteSettings.tg_bot_token;
+  let token = smtpTarget.token;
   if (options.to) {
     try {
       token = overrideSmtpRecipient(token, options.to);

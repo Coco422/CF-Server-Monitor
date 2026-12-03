@@ -228,6 +228,55 @@ test('dry-run never mutates DB or sends emails, and test-email supports temporar
   }
 });
 
+test('Plan B: dedicated sw_settings.smtp_url overrides upstream Feishu without mutating upstream channel', async () => {
+  const db = await createPasskeyTestDb();
+  try {
+    await seedSubs(db);
+    const dedicatedSmtp = 'smtp://resend:re_secret_test_key@smtp.resend.com:465?from=notice@example.com&to=owner@example.com&secure=tls';
+    await saveShouwangSettings(db, {
+      reminder_enabled: 'true',
+      reminder_timezone: 'Asia/Shanghai',
+      reminder_hour: '9',
+      smtp_url: dedicatedSmtp
+    });
+    // Updating reminder_hour without smtp_url must preserve existing dedicated smtp_url
+    const afterHourUpdate = await saveShouwangSettings(db, { reminder_hour: '10' });
+    assert.equal(afterHourUpdate.smtp_url, dedicatedSmtp);
+
+    const feishuSiteSettings = {
+      tg_bot_token: 'https://open.feishu.cn/open-apis/bot/v2/hook/mock-feishu-id',
+      notification_webhook_enabled: 'false',
+      notification_timezone: 'Asia/Shanghai'
+    };
+
+    let capturedToken = '';
+    const cronRes = await runShouwangHourlyCron({ DB: db }, {
+      now: Date.parse('2026-12-03T02:00:00Z'), // 10:00 Asia/Shanghai
+      siteSettings: feishuSiteSettings,
+      sendNotificationFn: async (s) => {
+        capturedToken = s.tg_bot_token;
+        return undefined;
+      }
+    });
+    assert.equal(cronRes.sent, 2);
+    assert.equal(capturedToken, dedicatedSmtp);
+    // Upstream Feishu config object remains completely untouched
+    assert.match(feishuSiteSettings.tg_bot_token, /open\.feishu\.cn/);
+
+    const dry = await dryRunSubscriptionReminders({ DB: db }, {
+      date: '2026-12-03',
+      siteSettings: feishuSiteSettings
+    });
+    assert.equal(dry.smtp_configured, true);
+    assert.equal(dry.smtp_source, 'dedicated');
+    assert.equal(dry.smtp_summary.host, 'smtp.resend.com');
+    assert.equal(JSON.stringify(dry).includes('re_secret_test_key'), false);
+  } finally {
+    clearShouwangSettingsCache(db);
+    db.close();
+  }
+});
+
 test('runShouwangHourlyCron isolates unexpected DB failures without throwing', async () => {
   const brokenDb = {
     prepare() { throw new Error('simulated D1 outage'); },

@@ -99,12 +99,18 @@ npx wrangler deployments list --name cf-server-monitor
    ```
 4. 登录后台执行「数据库维护」→「升级数据库」，观察 30 分钟确认 9 台服务器在线、Agent 日志正常、无大面积 4xx/5xx、D1/DO 用量曲线正常。
 5. 经 Ray 确认后，在 `routes` 中追加 `{ pattern = "watch.anluoying.com", custom_domain = true }` 并再次部署（`monitor.anluoying.com` 保持保留给 Agent）。
-6. 将旧订阅导入线上 `sw_subscriptions`（需显式加 `--allow-prod`）：
+6. 将旧订阅与独立邮件配置（方案 B：保留线上飞书机器人用于服务器告警，守望独立使用迁入 `sw_settings` 的 Resend SMTP 发送订阅提醒）导入线上库（需显式加 `--allow-prod`）：
    ```bash
    node shouwang/scripts/import-kv-subs.mjs \
      --input "../shouwang-backup/kv-subs-${DATE}.json" \
      --out-sql "../shouwang-backup/import-sw-subs-${DATE}.sql" \
      --execute --db server-monitor-db --remote --allow-prod -c wrangler.shouwang.prod.toml
+
+   node shouwang/scripts/import-kv-config.mjs \
+     --input "../shouwang-backup/kv-config-${DATE}.json" \
+     --out-sql "../shouwang-backup/.tmp-prod-smtp-${DATE}.sql" \
+     --execute --db server-monitor-db --remote --allow-prod -c wrangler.shouwang.prod.toml
+   rm -f "../shouwang-backup/.tmp-prod-smtp-${DATE}.sql"
    ```
    与旧站并行核对数天，确认每日邮件提醒正常后，再由 Ray 自行决定是否停用 `subscription-manager`。
 

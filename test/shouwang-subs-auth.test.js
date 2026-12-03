@@ -140,12 +140,30 @@ test('admin JWT supports full CRUD, quick renew, export/import, and bypasses glo
     assert.equal(updated.subscription.cycle_days, 45);
     assert.equal(updated.subscription.price, 90);
 
-    // 5. Export JSON
+    // 5. Dedicated SMTP stored in sw_settings must never leak in API or export JSON
+    const saveSmtpRes = await worker.fetch(new Request('https://watch.example.com/api/shouwang/subs/settings', {
+      method: 'PUT',
+      headers: authHeaders,
+      body: JSON.stringify({
+        smtp_url: 'smtp://resend:re_never_leak_token@smtp.resend.com:465?from=a@example.com&to=b@example.com&secure=tls'
+      })
+    }), env, {});
+    assert.equal(saveSmtpRes.status, 200);
+    const saveSmtpText = await saveSmtpRes.text();
+    assert.equal(saveSmtpText.includes('re_never_leak_token'), false);
+    const saveSmtpBody = JSON.parse(saveSmtpText);
+    assert.equal(saveSmtpBody.smtp_source, 'dedicated');
+    assert.equal(saveSmtpBody.smtp_summary.host, 'smtp.resend.com');
+
+    // Export JSON must also never leak smtp_url
     const exportRes = await worker.fetch(new Request('https://watch.example.com/api/shouwang/subs/export', {
       headers: authHeaders
     }), env, {});
     assert.equal(exportRes.status, 200);
-    const exported = await exportRes.json();
+    const exportRaw = await exportRes.text();
+    assert.equal(exportRaw.includes('re_never_leak_token'), false);
+    assert.equal(exportRaw.includes('smtp_url'), false);
+    const exported = JSON.parse(exportRaw);
     assert.equal(exported.version, 1);
     assert.equal(exported.subscriptions.length, 1);
 

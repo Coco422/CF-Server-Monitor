@@ -8,7 +8,7 @@
         <span class="sw-subtitle">
           今日 {{ today || '--' }}（{{ settings.reminder_timezone }}）· 每日 {{ padHour(settings.reminder_hour) }}:00
           <span :class="['sw-badge', smtpConfigured ? 'sw-badge-ok' : 'sw-badge-warn']">
-            {{ smtpConfigured ? 'SMTP 已配置' : 'SMTP 未配置' }}
+            {{ smtpBadgeLabel }}
           </span>
         </span>
       </div>
@@ -331,7 +331,15 @@
 
       <form class="sw-form" @submit.prevent="handleSaveSettings">
         <fieldset class="sw-fieldset">
-          <legend>定时邮件提醒配置（复用后台 SMTP 渠道）</legend>
+          <legend>定时邮件提醒配置（独立 SMTP 优先，不干扰后台飞书等监控通知）</legend>
+          <div v-if="smtpSummary" class="sw-dryrun-meta">
+            当前发信通道：<strong>{{ smtpSource === 'dedicated' ? '守望独立 SMTP' : '复用后台 SMTP' }}</strong>
+            · {{ smtpSummary.host }}:{{ smtpSummary.port }}（{{ smtpSummary.secure }}）
+            · 发件人 {{ smtpSummary.from }} → 收件人 {{ smtpSummary.to }}
+          </div>
+          <div v-else class="sw-dryrun-meta">
+            当前未配置 SMTP 发信通道（可通过迁移脚本导入旧 subs 的 Resend 配置，或在后台通知设置配置 SMTP）。
+          </div>
           <div class="sw-form-grid">
             <div class="sw-form-field">
               <label for="sw-s-tz">时区</label>
@@ -466,6 +474,13 @@ const busy = ref(false)
 const subscriptions = ref([])
 const today = ref('')
 const smtpConfigured = ref(false)
+const smtpSource = ref('none')
+const smtpSummary = ref(null)
+const smtpBadgeLabel = computed(() => {
+  if (smtpSource.value === 'dedicated') return '独立 SMTP 已配置'
+  if (smtpSource.value === 'upstream') return '复用后台 SMTP'
+  return 'SMTP 未配置'
+})
 const summary = ref({
   total: 0,
   enabled: 0,
@@ -646,6 +661,8 @@ const loadData = async () => {
   settings.value = res.data.settings || settings.value
   today.value = res.data.today || ''
   smtpConfigured.value = Boolean(res.data.smtp_configured)
+  smtpSource.value = res.data.smtp_source || 'none'
+  smtpSummary.value = res.data.smtp_summary || null
   if (!dryRunDate.value && today.value) {
     dryRunDate.value = today.value
   }

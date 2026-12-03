@@ -13,10 +13,16 @@ import {
   getShouwangSettings,
   getSubscriptionById,
   listSubscriptions,
+  sanitizeSubsSettingsForClient,
   saveShouwangSettings,
   upsertSubscription
 } from './db.js';
-import { dryRunSubscriptionReminders, sendSubscriptionTestEmail } from './reminder.js';
+import {
+  describeSmtpTarget,
+  dryRunSubscriptionReminders,
+  resolveSubscriptionSmtpTarget,
+  sendSubscriptionTestEmail
+} from './reminder.js';
 import {
   convertAnySubscription,
   extractRawSubscriptionList,
@@ -206,12 +212,15 @@ export async function handleShouwangSubsAPI(request, env, ensureSiteSettings) {
       ]);
       const nowParts = getZonedNowParts(Date.now(), settings.reminder_timezone);
       const summary = summarizeSubscriptions(subscriptions, nowParts.date);
+      const smtpTarget = resolveSubscriptionSmtpTarget(settings, sys);
       return withNoStore(createSuccessResponse({
         subscriptions,
         summary,
-        settings,
+        settings: sanitizeSubsSettingsForClient(settings),
         today: nowParts.date,
-        smtp_configured: isSmtpNotificationTarget(sys?.tg_bot_token)
+        smtp_configured: smtpTarget.source !== 'none',
+        smtp_source: smtpTarget.source,
+        smtp_summary: describeSmtpTarget(smtpTarget.token)
       }));
     }
 
@@ -234,7 +243,7 @@ export async function handleShouwangSubsAPI(request, env, ensureSiteSettings) {
       return withNoStore(createSuccessResponse({
         version: 1,
         exported_at: new Date().toISOString(),
-        settings,
+        settings: sanitizeSubsSettingsForClient(settings),
         subscriptions
       }));
     }
@@ -286,16 +295,32 @@ export async function handleShouwangSubsAPI(request, env, ensureSiteSettings) {
     // GET/PUT /api/shouwang/subs/settings
     if (subPath === 'settings' && method === 'GET') {
       const settings = await getShouwangSettings(env.DB);
+      const smtpTarget = resolveSubscriptionSmtpTarget(settings, sys);
       return withNoStore(createSuccessResponse({
-        settings,
-        smtp_configured: isSmtpNotificationTarget(sys?.tg_bot_token)
+        settings: sanitizeSubsSettingsForClient(settings),
+        smtp_configured: smtpTarget.source !== 'none',
+        smtp_source: smtpTarget.source,
+        smtp_summary: describeSmtpTarget(smtpTarget.token)
       }));
     }
     if (subPath === 'settings' && method === 'PUT') {
       const parsed = await readJsonBody(request);
       if (!parsed.ok) return withNoStore(createBadRequestResponse(parsed.error));
+      if (parsed.data?.smtp_url !== undefined) {
+        const candidate = String(parsed.data.smtp_url || '').trim();
+        if (candidate && !isSmtpNotificationTarget(candidate)) {
+          return withNoStore(createBadRequestResponse('独立 SMTP 配置必须以 smtp:// 开头'));
+        }
+      }
       const settings = await saveShouwangSettings(env.DB, parsed.data);
-      return withNoStore(createSuccessResponse({ success: true, settings }));
+      const smtpTarget = resolveSubscriptionSmtpTarget(settings, sys);
+      return withNoStore(createSuccessResponse({
+        success: true,
+        settings: sanitizeSubsSettingsForClient(settings),
+        smtp_configured: smtpTarget.source !== 'none',
+        smtp_source: smtpTarget.source,
+        smtp_summary: describeSmtpTarget(smtpTarget.token)
+      }));
     }
 
     // POST /api/shouwang/subs/reminders/dry-run

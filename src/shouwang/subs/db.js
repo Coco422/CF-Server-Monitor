@@ -4,7 +4,8 @@ import { normalizeRemindDays } from './v2Converter.js';
 export const DEFAULT_SUBS_SETTINGS = Object.freeze({
   reminder_enabled: 'true',
   reminder_timezone: DEFAULT_SHOUWANG_TIMEZONE,
-  reminder_hour: '9'
+  reminder_hour: '9',
+  smtp_url: ''
 });
 
 const SETTINGS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -90,7 +91,16 @@ export function normalizeSubsSettings(raw = {}) {
   return {
     reminder_enabled: enabled,
     reminder_timezone: normalizeTimezone(raw.reminder_timezone, DEFAULT_SHOUWANG_TIMEZONE),
-    reminder_hour: normalizeReminderHour(raw.reminder_hour, DEFAULT_SUBS_SETTINGS.reminder_hour)
+    reminder_hour: normalizeReminderHour(raw.reminder_hour, DEFAULT_SUBS_SETTINGS.reminder_hour),
+    smtp_url: String(raw.smtp_url || '').trim()
+  };
+}
+
+export function sanitizeSubsSettingsForClient(settings = {}) {
+  return {
+    reminder_enabled: settings.reminder_enabled === 'false' ? 'false' : 'true',
+    reminder_timezone: settings.reminder_timezone || DEFAULT_SHOUWANG_TIMEZONE,
+    reminder_hour: String(settings.reminder_hour ?? DEFAULT_SUBS_SETTINGS.reminder_hour)
   };
 }
 
@@ -115,7 +125,13 @@ export async function getShouwangSettings(db, { forceRefresh = false } = {}) {
 export async function saveShouwangSettings(db, input = {}) {
   await ensureShouwangTables(db);
   const current = await getShouwangSettings(db, { forceRefresh: true });
-  const merged = normalizeSubsSettings({ ...current, ...input });
+  const nextInput = { ...input };
+  if (nextInput.clear_smtp === true) {
+    nextInput.smtp_url = '';
+  } else if (nextInput.smtp_url === undefined) {
+    nextInput.smtp_url = current.smtp_url;
+  }
+  const merged = normalizeSubsSettings({ ...current, ...nextInput });
   const now = Date.now();
   const statements = Object.entries(merged).map(([key, value]) =>
     db.prepare(`

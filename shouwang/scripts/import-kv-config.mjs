@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * 守望（Shouwang）旧订阅 KV config（Resend 邮件配置）-> 上游原生 SMTP 配置转换与导入脚本
+ * 守望（Shouwang）旧订阅 KV config（Resend 邮件配置）-> 守望独立 SMTP 配置转换与导入脚本
  *
  * 设计约束：
  * - 只读读取本地 KV 导出的 config.json（绝不修改旧 KV，绝不在 stdout 打印密钥或邮箱明文）。
- * - 将旧 SubsTracker 的 RESEND_API_KEY / EMAIL_FROM / EMAIL_TO 转为上游支持的：
+ * - 将旧 SubsTracker 的 RESEND_API_KEY / EMAIL_FROM / EMAIL_TO 转为原生 SMTP URL：
  *     smtp://resend:<encoded_api_key>@smtp.resend.com:465?from=<EMAIL_FROM>&to=<EMAIL_TO>&secure=tls
+ * - 默认目标 --target shouwang（方案 B）：写入 sw_settings.smtp_url，完全保留线上飞书等监控告警通道不动。
+ * - 可选目标 --target upstream（方案 A）：写入上游 settings.site_options.tg_bot_token。
  * - 默认禁止写入线上主库 server-monitor-db（除非显式传入 --allow-prod）。
  */
 
@@ -44,29 +46,51 @@ function sqlQuote(str) {
   return `'${String(str).replace(/'/g, "''")}'`;
 }
 
-export function buildSmtpUpdateSql(kvConfig) {
+export function buildSmtpUpdateSql(kvConfig, { target = 'shouwang' } = {}) {
   const smtpUrl = buildResendSmtpUrl(kvConfig);
   const timezone = String(kvConfig?.TIMEZONE || 'Asia/Shanghai').trim() || 'Asia/Shanghai';
   const now = Date.now();
-  return [
-    '-- Migrate Resend email config from legacy subs KV into upstream site_options.tg_bot_token (SMTP)',
-    `INSERT INTO settings (key, value) VALUES ('site_options', json_object('tg_bot_token', ${sqlQuote(smtpUrl)}, 'notification_webhook_enabled', 'false', 'notification_timezone', ${sqlQuote(timezone)}))`,
-    `ON CONFLICT(key) DO UPDATE SET value = CASE`,
-    `  WHEN json_valid(value) THEN json_set(value, '$.tg_bot_token', ${sqlQuote(smtpUrl)}, '$.tg_chat_id', '', '$.notification_webhook_enabled', 'false', '$.notification_timezone', ${sqlQuote(timezone)})`,
-    `  ELSE json_object('tg_bot_token', ${sqlQuote(smtpUrl)}, 'notification_webhook_enabled', 'false', 'notification_timezone', ${sqlQuote(timezone)})`,
-    `END;`,
+
+  const lines = [
+    'CREATE TABLE IF NOT EXISTS sw_settings (',
+    '  key TEXT PRIMARY KEY,',
+    '  value TEXT NOT NULL,',
+    '  updated_at INTEGER NOT NULL',
+    ');'
+  ];
+
+  if (target === 'upstream') {
+    lines.push(
+      '-- Plan A: write Resend SMTP into upstream site_options.tg_bot_token',
+      `INSERT INTO settings (key, value) VALUES ('site_options', json_object('tg_bot_token', ${sqlQuote(smtpUrl)}, 'notification_webhook_enabled', 'false', 'notification_timezone', ${sqlQuote(timezone)}))`,
+      `ON CONFLICT(key) DO UPDATE SET value = CASE`,
+      `  WHEN json_valid(value) THEN json_set(value, '$.tg_bot_token', ${sqlQuote(smtpUrl)}, '$.tg_chat_id', '', '$.notification_webhook_enabled', 'false', '$.notification_timezone', ${sqlQuote(timezone)})`,
+      `  ELSE json_object('tg_bot_token', ${sqlQuote(smtpUrl)}, 'notification_webhook_enabled', 'false', 'notification_timezone', ${sqlQuote(timezone)})`,
+      `END;`
+    );
+  } else {
+    lines.push(
+      '-- Plan B (default): write dedicated Resend SMTP into sw_settings.smtp_url without touching upstream Feishu/notification config',
+      `INSERT INTO sw_settings (key, value, updated_at) VALUES ('smtp_url', ${sqlQuote(smtpUrl)}, ${now})`,
+      `ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`
+    );
+  }
+
+  lines.push(
     `INSERT INTO sw_settings (key, value, updated_at) VALUES ('reminder_timezone', ${sqlQuote(timezone)}, ${now})`,
     `ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;`,
     ''
-  ].join('\n');
+  );
+  return lines.join('\n');
 }
 
 function parseCliArgs(argv) {
-  const args = { input: '', outSql: '', execute: false, db: '', remote: false, config: '', allowProd: false };
+  const args = { input: '', outSql: '', target: 'shouwang', execute: false, db: '', remote: false, config: '', allowProd: false };
   for (let i = 0; i < argv.length; i += 1) {
     const t = argv[i];
     if (t === '--input') args.input = argv[++i] || '';
     else if (t === '--out-sql') args.outSql = argv[++i] || '';
+    else if (t === '--target') args.target = argv[++i] || 'shouwang';
     else if (t === '--execute') args.execute = true;
     else if (t === '--db') args.db = argv[++i] || '';
     else if (t === '--remote') args.remote = true;
@@ -79,15 +103,15 @@ function parseCliArgs(argv) {
 function main() {
   const args = parseCliArgs(process.argv.slice(2));
   if (!args.input || !args.outSql) {
-    console.log('用法: node shouwang/scripts/import-kv-config.mjs --input <kv-config.json> --out-sql <out.sql> [--execute --db <db-name> --remote -c wrangler.shouwang.toml]');
+    console.log('用法: node shouwang/scripts/import-kv-config.mjs --input <kv-config.json> --out-sql <out.sql> [--target shouwang|upstream] [--execute --db <db-name> --remote -c wrangler.shouwang.toml]');
     process.exit(1);
   }
   const kvConfig = JSON.parse(readFileSync(resolve(args.input), 'utf8'));
-  const sql = buildSmtpUpdateSql(kvConfig);
+  const sql = buildSmtpUpdateSql(kvConfig, { target: args.target });
   const outPath = resolve(args.outSql);
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, sql, { encoding: 'utf8', mode: 0o600 });
-  console.log(`已生成 Resend -> SMTP 迁移 SQL（权限 0600，请勿入库，导入后建议删除）: ${outPath}`);
+  console.log(`已生成 Resend -> SMTP 迁移 SQL（目标=${args.target}，权限 0600，请勿入库）: ${outPath}`);
 
   if (args.execute) {
     if (!args.db) {
