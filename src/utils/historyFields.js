@@ -156,9 +156,22 @@ export function createHistoryTableSql(tableName = 'metrics_history') {
     .map(([name, definition]) => `          ${name} ${definition}`)
     .join(',\n');
 
+  // 二级索引 (server_id, timestamp)：加速按 server_id 删除/查询历史。
+  // 注意：SQLite 索引名在整个库内唯一，而每周轮换时 ALTER TABLE ... RENAME 不会改索引名，
+  // 所以 weeklyCleanup 在改名后会把旧表上遗留的 idx_metrics_history_server_ts 重建为
+  // idx_metrics_history_old_server_ts，否则这里的 IF NOT EXISTS 会因重名而跳过。
   return `
         CREATE TABLE IF NOT EXISTS ${tableName} (
 ${columnDefinitions}
-        )
+        );
+        CREATE INDEX IF NOT EXISTS idx_${tableName}_server_ts
+          ON ${tableName} (server_id, timestamp);
       `;
+}
+
+export function splitSqlStatements(sql) {
+  return String(sql)
+    .split(';')
+    .map(statement => statement.trim())
+    .filter(Boolean);
 }

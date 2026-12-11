@@ -9,6 +9,7 @@ import {
 } from './historySampling.js';
 import {
   createHistoryTableSql,
+  splitSqlStatements,
   HISTORY_INSERT_COLUMNS
 } from '../utils/historyFields.js';
 import {
@@ -117,8 +118,10 @@ export async function initDatabase(db) {
       await ensureServerOptimization(db);
     }
 
-    // 确保 metrics_history 表存在（主键 id 已编码分区与时间，无需二级索引）
-    await db.prepare(createHistoryTableSql('metrics_history')).run();
+    // 确保 metrics_history 表存在，并带有 (server_id, timestamp) 二级索引
+    for (const statement of splitSqlStatements(createHistoryTableSql('metrics_history'))) {
+      await db.prepare(statement).run();
+    }
 
     debug('✅ 数据库初始化完成');
     dbInitialized = true;
@@ -566,12 +569,29 @@ export async function weeklyCleanup(db) {
       await db.prepare(`ALTER TABLE metrics_history RENAME TO metrics_history_old`).run();
       debug('[Cleanup] 已将 metrics_history 重命名为 metrics_history_old');
     }
+
+    // 索引名是库级唯一的，改名后旧表上的索引仍叫 idx_metrics_history_server_ts。
+    // 先删掉它，initDatabase 才能给新的 metrics_history 建同名索引；随后给旧表补回按新表名命名的索引。
+    await db.prepare(`DROP INDEX IF EXISTS idx_metrics_history_server_ts`).run();
+    debug('[Cleanup] 已删除旧表上遗留的 idx_metrics_history_server_ts 索引');
   
     // 3. 重新初始化数据库以创建新的 metrics_history 表
     dbInitialized = false;
     await initDatabase(db);
 
     debug('[Cleanup] 已创建新的 metrics_history 表');
+
+    const renamedTable = await db.prepare(
+      `SELECT name FROM sqlite_master WHERE type='table' AND name='metrics_history_old'`
+    ).first();
+    if (renamedTable) {
+      for (const statement of splitSqlStatements(createHistoryTableSql('metrics_history_old'))) {
+        if (/^CREATE\s+INDEX/i.test(statement)) {
+          await db.prepare(statement).run();
+        }
+      }
+      debug('[Cleanup] 已为 metrics_history_old 重建索引');
+    }
     
     return {
       success: true,
